@@ -1,0 +1,180 @@
+<!DOCTYPE html>
+<html lang="es-MX">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Presión">
+<link rel="apple-touch-icon" href="icono-presion.png">
+<title>Presión arterial</title>
+<style>
+  :root { color-scheme: light dark; --fondo:#f2f2f7; --caja:#fff; --texto:#111; --gris:#6b6b70; --borde:#d8d8de; }
+  @media (prefers-color-scheme: dark) { :root { --fondo:#000; --caja:#1c1c1e; --texto:#f5f5f7; --gris:#9a9aa0; --borde:#38383a; } }
+  * { box-sizing: border-box; }
+  body { margin:0; padding:16px; background:var(--fondo); color:var(--texto); font-family:-apple-system, system-ui, sans-serif; }
+  main { max-width:480px; margin:auto; }
+  h1 { font-size:24px; margin:4px 0 14px; }
+  h2 { font-size:15px; color:var(--gris); margin:22px 0 8px; }
+  .caja { background:var(--caja); border-radius:14px; padding:14px; }
+  .fila { display:flex; gap:10px; margin-bottom:10px; }
+  label { flex:1; min-width:0; font-size:13px; color:var(--gris); }
+  input { display:block; width:100%; height:46px; margin-top:4px; padding:0 8px; font-size:18px; color:var(--texto); background:transparent; border:1px solid var(--borde); border-radius:10px; -webkit-appearance:none; appearance:none; }
+  .num input { font-size:26px; text-align:center; }
+  button { width:100%; height:50px; border:0; border-radius:12px; background:#c8102e; color:#fff; font-size:17px; font-weight:600; }
+  button:disabled { opacity:.5; }
+  #msg { min-height:20px; margin:8px 0 0; font-size:14px; text-align:center; }
+  #alerta { display:none; background:#c8102e; color:#fff; border-radius:14px; padding:14px; margin-bottom:12px; line-height:1.4; }
+  table { width:100%; border-collapse:collapse; font-size:15px; font-variant-numeric:tabular-nums; }
+  th { text-align:left; font-size:12px; color:var(--gris); font-weight:500; }
+  th, td { padding:7px 4px; border-bottom:1px solid var(--borde); }
+  #config { margin-bottom:12px; }
+  #config input { margin-bottom:10px; }
+  [hidden] { display:none !important; }
+  .nota { display:block; font-size:12px; color:var(--gris); }
+</style>
+</head>
+<body>
+<main>
+  <h1>❤️ Presión arterial</h1>
+  <div id="alerta" role="alert"></div>
+
+  <form id="config" class="caja" hidden>
+    <label>URL del script (termina en /exec)<input type="url" id="url" required autocomplete="off"></label>
+    <label>Clave<input type="password" id="clave" required autocomplete="off"></label>
+    <button>Conectar</button>
+  </form>
+
+  <form id="f" class="caja">
+    <div class="fila">
+      <label>Fecha<input type="date" id="fecha" required></label>
+      <label>Hora<input type="time" id="hora" required></label>
+    </div>
+    <div class="fila num">
+      <label>Sistólica<input type="number" inputmode="numeric" id="sis" min="50" max="300" required></label>
+      <label>Diastólica<input type="number" inputmode="numeric" id="dia" min="30" max="200" required></label>
+      <label>Latidos<input type="number" inputmode="numeric" id="lat" min="25" max="250" required></label>
+    </div>
+    <div class="fila"><label>Nota (opcional)<input type="text" id="nota" maxlength="200" placeholder="brazo izq., en reposo..."></label></div>
+    <button id="btn">Guardar</button>
+    <p id="msg" aria-live="polite"></p>
+  </form>
+
+  <h2>Promedio últimos 7 días</h2>
+  <div class="caja" id="prom">Cargando...</div>
+
+  <h2>Historial (últimas 30)</h2>
+  <div class="caja">
+    <table>
+      <thead><tr><th>Fecha y hora</th><th>Presión</th><th>Latidos</th></tr></thead>
+      <tbody id="hist"></tbody>
+    </table>
+  </div>
+  <p style="text-align:center"><a href="#" id="ajustes" style="color:var(--gris)">Cambiar conexión</a></p>
+</main>
+
+<script>
+const guardado = k => { try { return localStorage.getItem(k) || ''; } catch (e) { return ''; } };
+
+// La URL y la clave se quedan solo en este teléfono, nunca en GitHub
+async function api(accion, registro) {
+  const url = guardado('url');
+  if (!url) throw new Error('Falta conectar la app');
+  const resp = await fetch(url, { method: 'POST', body: JSON.stringify({ clave: guardado('clave'), accion, registro }) });
+  const res = await resp.json().catch(() => { throw new Error('El script no respondió bien. Revisa la URL y el acceso'); });
+  if (!res.ok) throw new Error(res.error);
+  return res.datos;
+}
+const $ = id => document.getElementById(id);
+const p2 = n => String(n).padStart(2, '0');
+const iso = d => d.getFullYear() + '-' + p2(d.getMonth() + 1) + '-' + p2(d.getDate());
+let horaTocada = false;
+
+function ahora() {
+  const d = new Date();
+  $('fecha').value = iso(d);
+  $('hora').value = p2(d.getHours()) + ':' + p2(d.getMinutes());
+  horaTocada = false;
+}
+$('fecha').oninput = $('hora').oninput = () => horaTocada = true;
+// Al regresar a la app, actualiza la hora si no la cambiaste a mano
+document.addEventListener('visibilitychange', () => { if (!document.hidden && !horaTocada) ahora(); });
+
+function pintar(datos) {
+  const desde = new Date();
+  desde.setDate(desde.getDate() - 6);
+  const sem = datos.filter(r => r.fecha >= iso(desde));
+  const avg = k => Math.round(sem.reduce((s, r) => s + r[k], 0) / sem.length);
+  $('prom').textContent = sem.length
+    ? avg('sis') + '/' + avg('dia') + ' mmHg · ' + avg('lat') + ' lpm (' + sem.length + (sem.length === 1 ? ' toma)' : ' tomas)')
+    : 'Sin tomas en los últimos 7 días';
+
+  $('hist').replaceChildren(...datos.slice(0, 30).map(r => {
+    const tr = document.createElement('tr');
+    const f = r.fecha.split('-').reverse().join('/');
+    [f + ' ' + r.hora, r.sis + '/' + r.dia, r.lat].forEach(t => tr.insertCell().textContent = t);
+    if (r.nota) {
+      const s = document.createElement('span');
+      s.className = 'nota';
+      s.textContent = r.nota;
+      tr.cells[0].appendChild(s);
+    }
+    return tr;
+  }));
+}
+
+function avisar(sis, dia) {
+  const alta = sis >= 180 || dia >= 120;
+  $('alerta').style.display = alta ? 'block' : 'none';
+  $('alerta').textContent = alta
+    ? 'Lectura muy alta (180/120 o más). Si tienes dolor de pecho, falta de aire, debilidad, cambios en la vista o dificultad para hablar, llama al 911 YA. Sin síntomas: descansa unos minutos, repite la toma y si sigue así, contacta a un médico hoy.'
+    : '';
+  if (alta) window.scrollTo(0, 0);
+}
+
+const error = e => { $('msg').textContent = '⚠️ ' + e.message.replace(/^Error: /, ''); $('btn').disabled = false; };
+
+$('f').onsubmit = ev => {
+  ev.preventDefault();
+  const r = {};
+  ['fecha', 'hora', 'sis', 'dia', 'lat', 'nota'].forEach(k => r[k] = $(k).value);
+  if (Number(r.dia) >= Number(r.sis)) { $('msg').textContent = '⚠️ La diastólica debe ser menor que la sistólica'; return; }
+  avisar(Number(r.sis), Number(r.dia));
+  $('btn').disabled = true;
+  $('msg').textContent = 'Guardando...';
+  api('guardar', r).then(datos => {
+    pintar(datos);
+    ['sis', 'dia', 'lat', 'nota'].forEach(k => $(k).value = '');
+    ahora();
+    $('msg').textContent = '✅ Guardado';
+    $('btn').disabled = false;
+  }).catch(error);
+};
+
+function cargar() {
+  $('prom').textContent = 'Cargando...';
+  api('leer').then(datos => { pintar(datos); $('msg').textContent = ''; })
+    .catch(e => { $('prom').textContent = 'No pude leer la hoja'; error(e); });
+}
+
+function mostrarConfig() {
+  $('url').value = guardado('url');
+  $('config').hidden = false;
+  window.scrollTo(0, 0);
+}
+$('ajustes').onclick = e => { e.preventDefault(); mostrarConfig(); };
+$('config').onsubmit = e => {
+  e.preventDefault();
+  const url = $('url').value.trim();
+  if (!url.startsWith('https://script.google.com/') || !url.endsWith('/exec')) { $('msg').textContent = '⚠️ La URL no es la de /exec'; return; }
+  try { localStorage.setItem('url', url); localStorage.setItem('clave', $('clave').value.trim()); }
+  catch (err) { $('msg').textContent = '⚠️ No pude guardar la conexión'; return; }
+  $('clave').value = '';
+  $('config').hidden = true;
+  cargar();
+};
+
+ahora();
+if (guardado('url')) cargar(); else { mostrarConfig(); $('prom').textContent = 'Sin conectar'; }
+</script>
+</body>
+</html>
